@@ -231,7 +231,9 @@ function Dashboard() {
           <PoleMap poles={poles} onSelect={openPole} focusedPoleId={focusedPoleId} />
         </div>}
 
-        {page === 'relatorios' && <ReadingReport />}
+        {page === 'relatorios' && <ReadingReport poles={poles}
+          polesLoading={loading || connection === 'Conectando à telemetria'}
+          polesUnavailable={Boolean(catalogError) || connection === 'Telemetria indisponível · reconectando'} />}
 
         {page === 'chamados' && <div className="page-stack">
           <section className="panel">
