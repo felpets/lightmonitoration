@@ -1,20 +1,27 @@
 ﻿import { useEffect, useRef, useState } from 'react'
 import logo from './img/icon-poste.png'
+import PoleMap from './PoleMap.jsx'
+import ReadingReport from './ReadingReport.jsx'
+import DashboardTour from './DashboardTour.jsx'
+import { supabase, useCatalog, useSession, useTelemetry } from './data.js'
 import './App.css'
 
 const pages = [
   ['visao-geral', 'Visão geral', 'fa-house'],
   ['postes', 'Postes', 'fa-location-dot'],
   ['relatorios', 'Relatórios', 'fa-chart-column'],
+  ['chamados', 'Chamados', 'fa-ticket'],
   ['configuracoes', 'Configurações', 'fa-gear'],
 ]
 
-const poles = [
-  { id: 1, street: 'Av. Central', time: '19:30', status: 'ok', motion: false, x: 18, y: 53 },
-  { id: 2, street: 'Rua das Flores', time: '19:45', status: 'fault', motion: false, x: 51, y: 61 },
-  { id: 3, street: 'Rua do Parque', time: '19:30', status: 'ok', motion: true, x: 82, y: 47 },
-]
-const sampleDate = '24/09/2026'
+const statusLabels = { ok: 'Operacional', fault: 'Com falha', pending: 'Sem leitura' }
+const dateTime = new Intl.DateTimeFormat('pt-BR', {
+  dateStyle: 'short', timeStyle: 'medium', timeZone: 'America/Sao_Paulo',
+})
+
+function formatDate(timestamp) {
+  return timestamp ? dateTime.format(new Date(timestamp)) : 'Sem leitura'
+}
 
 function readLocal(key, fallback) {
   try {
@@ -33,7 +40,7 @@ function Icon({ name }) {
 }
 
 function Status({ pole }) {
-  return <span className={'status ' + pole.status}>{pole.status === 'ok' ? 'Operacional' : 'Com falha'}</span>
+  return <span className={'status ' + pole.status}>{statusLabels[pole.status]}</span>
 }
 
 function PoleTable({ items, onSelect }) {
@@ -47,7 +54,7 @@ function PoleTable({ items, onSelect }) {
           <tr key={pole.id}>
             <td><strong>Poste {pole.id}</strong><small>{pole.street}</small></td>
             <td><Status pole={pole} /></td>
-            <td>{sampleDate} · {pole.time}</td>
+            <td>{formatDate(pole.updatedAt)}</td>
             <td><button className="icon-button" aria-label={'Ver detalhes do Poste ' + pole.id} onClick={() => onSelect(pole)}> <Icon name="fa-file-lines" /> </button></td>
           </tr>
         ))}</tbody>
@@ -56,37 +63,35 @@ function PoleTable({ items, onSelect }) {
   )
 }
 
-function PoleMap({ onSelect }) {
-  return (
-    <section className="panel map-panel">
-      <div className="section-head"><h2>Mapa dos postes</h2><span>Mapa esquemático</span></div>
-      <div className="map">
-        <span className="street street-main">Av. Central</span>
-        <span className="street street-side">Rua das Flores</span>
-        {poles.map(pole => (
-          <button key={pole.id} className={'marker ' + pole.status} style={{ left: pole.x + '%', top: pole.y + '%' }}
-            onClick={() => onSelect(pole)} aria-label={'Ver Poste ' + pole.id + ' em ' + pole.street}>
-            <span className="marker-pin"><span className="lamp" /><span className="marker-status"><Icon name={pole.status === 'ok' ? 'fa-check' : 'fa-exclamation'} /></span></span>
-            <strong>Poste {pole.id}</strong>
-          </button>
-        ))}
-      </div>
-    </section>
-  )
-}
-
-function App() {
+function Dashboard() {
+  const { postes, equipes, chamados, catalogError, loading } = useCatalog()
+  const { readings, connection } = useTelemetry()
+  const byPole = new Map(readings.map(reading => [reading.poste_id, reading]))
+  const openTickets = new Set(chamados.filter(ticket => !ticket.concluido_em).map(ticket => ticket.poste_id))
+  const poles = postes.map(pole => {
+    const reading = byPole.get(pole.id)
+    const hasFault = reading?.falha || openTickets.has(pole.id)
+    return {
+      id: pole.id, street: pole.rua, bairro: pole.bairros?.nome,
+      latitude: pole.latitude, longitude: pole.longitude,
+      updatedAt: reading?.medido_em, motion: reading?.movimento, intensity: reading?.intensidade,
+      status: hasFault ? 'fault' : reading ? 'ok' : 'pending',
+    }
+  })
   const [page, setPage] = useState(getPage)
   const [collapsed, setCollapsed] = useState(false)
-  const [selected, setSelected] = useState(null)
+  const [selectedId, setSelectedId] = useState(null)
+  const selected = poles.find(pole => pole.id === selectedId)
   const [registering, setRegistering] = useState(false)
-  const [dismissed, setDismissed] = useState(false)
+  const [dismissed, setDismissed] = useState(null)
   const [showAlert, setShowAlert] = useState(() => readLocal('light-alert', true))
-  const [tickets, setTickets] = useState(() => readLocal('light-tickets', []))
+  const [saving, setSaving] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
   const [notice, setNotice] = useState('')
+  const [tourOpen, setTourOpen] = useState(false)
   const modal = useRef(null)
+  const tourButton = useRef(null)
 
   useEffect(() => {
     function navigate() {
@@ -98,45 +103,75 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (selected && !modal.current.open) modal.current.showModal()
-  }, [selected])
+    if (selectedId !== null && !modal.current.open) modal.current.showModal()
+  }, [selectedId])
 
-  const fault = poles.find(pole => pole.status === 'fault')
+  const fault = poles.find(pole => pole.status === 'fault' && pole.id !== dismissed)
   const failures = poles.filter(pole => pole.status === 'fault').length
-  const operational = poles.length - failures
-  const activeTicket = tickets.find(ticket => ticket.poleId === fault.id && !ticket.closed)
+  const operational = poles.filter(pole => pole.status === 'ok').length
+  const pending = poles.length - operational - failures
+  const latest = poles.reduce((last, pole) => pole.updatedAt > last ? pole.updatedAt : last, '')
   const search = query.trim().toLocaleLowerCase('pt-BR')
+  const searchedNumber = /^(?:poste\s+)?0*(\d+)$/.exec(search)?.[1]
   const visiblePoles = poles.filter(pole =>
     (filter === 'all' || pole.status === filter) &&
-    ('poste ' + pole.id + ' ' + pole.street).toLocaleLowerCase('pt-BR').includes(search),
+    (searchedNumber === undefined
+      ? ('poste ' + pole.id + ' ' + pole.street + ' ' + (pole.bairro ?? '')).toLocaleLowerCase('pt-BR').includes(search)
+      : String(pole.id) === searchedNumber),
   )
+  const focusedPoleId = searchedNumber === undefined ? undefined : visiblePoles[0]?.id
+
+  function goToPage(destination) {
+    window.location.hash = destination
+    setPage(destination)
+  }
+
+  function startTour() {
+    goToPage('visao-geral')
+    setTourOpen(true)
+  }
+
+  function endTour() {
+    setTourOpen(false)
+    requestAnimationFrame(() => tourButton.current?.focus({ preventScroll: true }))
+  }
 
   function openPole(pole, register = false) {
-    setSelected(pole)
+    setNotice('')
+    setSelectedId(pole.id)
     setRegistering(register)
   }
 
-  function saveTickets(next, message) {
-    setTickets(next)
-    localStorage.setItem('light-tickets', JSON.stringify(next))
-    setNotice(message)
+  async function closeTicket(id) {
+    const { error } = await supabase.rpc('concluir_chamado', { p_id: id })
+    setNotice(error ? 'Não foi possível concluir o chamado.' : 'Chamado concluído.')
+    if (!error) window.dispatchEvent(new Event('chamados:alterados'))
   }
 
-  function submitTicket(event) {
+  async function submitTicket(event) {
     event.preventDefault()
-    const description = new FormData(event.currentTarget).get('description').trim()
-    if (!description || activeTicket) return
+    const form = new FormData(event.currentTarget)
+    const description = form.get('description').trim()
+    if (!description || saving || openTickets.has(selected.id)) return
 
-    saveTickets([{
-      id: Date.now(), poleId: selected.id, description, closed: false,
-      date: new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }),
-    }, ...tickets], 'Chamado de manutenção registrado.')
-    modal.current.close()
+    setSaving(true)
+    const { error } = await supabase.from('chamados').insert({
+      poste_id: selected.id, descricao: description,
+      equipe_id: form.get('team') ? Number(form.get('team')) : null,
+    })
+    setSaving(false)
+    if (error) {
+      setNotice(error.code === '23505' ? 'Este poste já tem um chamado aberto.' : 'Não foi possível registrar o chamado.')
+      return
+    }
+    window.dispatchEvent(new Event('chamados:alterados'))
+    setNotice('Chamado de manutenção registrado.')
+    modal.current?.close()
   }
 
   return (
     <div className={collapsed ? 'layout compact' : 'layout'}>
-      <aside className="sidebar">
+      <aside className="sidebar" inert={tourOpen}>
         <a className="brand" href="#visao-geral" aria-label="Light Monitoration"><img src={logo} alt="" /><span>Light <br />Monitoration</span></a>
         <nav id="main-nav" aria-label="Menu principal">
           {pages.map(([id, label, icon]) => (
@@ -144,35 +179,42 @@ function App() {
           ))}
         </nav>
         <button className="icon-button sidebar-toggle" type="button" aria-controls="main-nav" aria-expanded={!collapsed} aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'} onClick={() => setCollapsed(!collapsed)}><Icon name={collapsed ? 'fa-chevron-right' : 'fa-chevron-left'} /></button>
-        <div className="sidebar-footer"><span /> Modo demonstração</div>
+        <button type="button" className="button secondary" onClick={() => void supabase.auth.signOut()}>Sair</button>
       </aside>
 
-      <main>
+      <main inert={tourOpen}>
         <header className="page-head">
           <div><p className="eyebrow">Central de operações</p><h1>{page === 'visao-geral' ? 'Monitoramento de Iluminação Pública' : pages.find(([id]) => id === page)[1]}</h1></div>
-          <div className="date"><Icon name="fa-calendar-days" /><div><strong>{sampleDate}</strong><small>19:45 · Telemetria de exemplo</small></div></div>
+          <div className="page-head-tools">
+            <button ref={tourButton} type="button" className="button secondary tour-trigger" onClick={startTour}>
+              <Icon name="fa-circle-question" /> Tour guiado
+            </button>
+            <div className="date"><Icon name="fa-calendar-days" /><div><strong>{formatDate(latest)}</strong><small>{connection}</small></div></div>
+          </div>
         </header>
+        {loading && <p role="status">Carregando cadastros e chamados…</p>}
+        {catalogError && <p className="notice" role="alert">{catalogError}</p>}
         {notice && <p className="notice" role="status">{notice}</p>}
 
         {page === 'visao-geral' && <>
-          <div className="metrics">
+          <div className="metrics" data-tour="indicadores">
             {[[poles.length, 'Postes monitorados', 'fa-lightbulb', 'purple'], [operational, 'Operacionais', 'fa-circle-check', 'green'], [failures, 'Com falha', 'fa-triangle-exclamation', 'red']].map(([value, label, icon, color]) => (
               <div key={label} className={'metric ' + color}><div><strong>{value}</strong><span>{label}</span></div><span className="metric-icon"><Icon name={icon} /></span></div>
             ))}
           </div>
           <div className="overview-grid">
-            <PoleMap onSelect={openPole} />
-            {showAlert && !dismissed && (
+            <PoleMap poles={poles} onSelect={openPole} />
+            {showAlert && fault && (
               <section className="panel alert-panel">
-                <div className="section-head"><h2><Icon name="fa-circle-exclamation" /> Alerta de falha</h2><button className="icon-button" aria-label="Dispensar alerta" onClick={() => setDismissed(true)}>×</button></div>
-                <div className="alert-info"><span className="alert-lamp"><span className="lamp" /></span><div><strong>Poste {fault.id}</strong><p>{fault.street}</p><small>Detectada em {sampleDate} às {fault.time}</small></div></div>
-                {activeTicket ? <a className="button secondary" href="#relatorios">Acompanhar chamado</a> : <button className="button danger" onClick={() => openPole(fault, true)}>Registrar manutenção</button>}
+                <div className="section-head"><h2><Icon name="fa-circle-exclamation" /> Alerta de falha</h2><button className="icon-button" aria-label="Dispensar alerta" onClick={() => setDismissed(fault.id)}>×</button></div>
+                <div className="alert-info"><span className="alert-lamp"><span className="lamp" /></span><div><strong>Poste {fault.id}</strong><p>{fault.street}</p><small>{openTickets.has(fault.id) ? 'Chamado de manutenção em aberto' : 'Última leitura em ' + formatDate(fault.updatedAt)}</small></div></div>
+                {openTickets.has(fault.id) ? <a className="button secondary" href="#chamados">Acompanhar chamado</a> : <button className="button danger" onClick={() => openPole(fault, true)}>Registrar manutenção</button>}
               </section>
             )}
             <section className="panel"><div className="section-head"><h2>Postes monitorados</h2><a className="text-link" href="#postes">Ver todos</a></div><PoleTable items={poles} onSelect={openPole} /></section>
             <section className="panel"><div className="section-head"><h2>Status dos postes</h2></div><div className="chart">
-              <div className="donut" style={{ '--operational': operational / poles.length * 100 + '%' }} aria-hidden="true"><strong>{poles.length}</strong></div>
-              <div className="legend"><span className="status ok">Operacionais ({operational})</span><span className="status fault">Com falha ({failures})</span></div>
+              <div className="donut" style={{ '--operational': operational / (poles.length || 1) * 100 + '%', '--measured': (operational + failures) / (poles.length || 1) * 100 + '%' }} aria-hidden="true"><strong>{poles.length}</strong></div>
+              <div className="legend"><span className="status ok">Operacionais ({operational})</span><span className="status fault">Com falha ({failures})</span><span className="status pending">Sem leitura ({pending})</span></div>
             </div></section>
           </div>
         </>}
@@ -180,60 +222,107 @@ function App() {
         {page === 'postes' && <div className="page-stack">
           <section className="panel">
             <div className="section-head"><h2>Lista de postes</h2></div>
-            <div className="filters">
+            <div className="filters" data-tour="busca">
               <label>Buscar poste<input type="search" placeholder="Número ou rua" value={query} onChange={event => setQuery(event.target.value)} /></label>
-              <label>Status<select value={filter} onChange={event => setFilter(event.target.value)}><option value="all">Todos</option><option value="ok">Operacionais</option><option value="fault">Com falha</option></select></label>
+              <label>Status<select value={filter} onChange={event => setFilter(event.target.value)}><option value="all">Todos</option><option value="ok">Operacionais</option><option value="fault">Com falha</option><option value="pending">Sem leitura</option></select></label>
             </div>
             <PoleTable items={visiblePoles} onSelect={openPole} />
           </section>
-          <PoleMap onSelect={openPole} />
+          <PoleMap poles={poles} onSelect={openPole} focusedPoleId={focusedPoleId} />
         </div>}
 
-        {page === 'relatorios' && <div className="page-stack">
+        {page === 'relatorios' && <ReadingReport />}
+
+        {page === 'chamados' && <div className="page-stack">
           <section className="panel">
-            <div className="section-head"><h2>Histórico de falhas</h2></div>
+            <div className="section-head"><h2>Postes com falha</h2></div>
             <PoleTable items={poles.filter(pole => pole.status === 'fault')} onSelect={openPole} />
           </section>
-          <section className="panel">
+          <section className="panel" data-tour="chamados">
             <div className="section-head"><h2>Chamados de manutenção</h2></div>
-            {tickets.length ? <ul className="ticket-list">{tickets.map(ticket => (
-              <li key={ticket.id}><div><strong>Poste {ticket.poleId} · {ticket.closed ? 'Concluído' : 'Aberto'}</strong><small>{ticket.date}</small><p>{ticket.description}</p></div>
-                {!ticket.closed && <button className="button secondary" onClick={() => saveTickets(tickets.map(item => item.id === ticket.id ? { ...item, closed: true } : item), 'Chamado concluído.')}>Concluir chamado</button>}
+            {chamados.length ? <ul className="ticket-list">{chamados.map(ticket => (
+              <li key={ticket.id}><div><strong>Poste {ticket.poste_id} · {ticket.concluido_em ? 'Resolvido' : 'Aberto'}</strong><small>{formatDate(ticket.criado_em)}</small><p>{ticket.descricao}</p>
+                {ticket.equipe_id && <small>Equipe {equipes.find(team => team.id === ticket.equipe_id)?.nome ?? ticket.equipe_id}</small>}
+                {ticket.concluido_em && <small>Concluído em {formatDate(ticket.concluido_em)}</small>}</div>
+                {!ticket.concluido_em && <button className="button secondary" onClick={() => void closeTicket(ticket.id)}>Concluir chamado</button>}
               </li>
             ))}</ul> : <p className="empty">Nenhum chamado registrado. Abra os detalhes de um poste com falha para registrar a manutenção.</p>}
           </section>
         </div>}
 
-        {page === 'configuracoes' && <section className="panel settings">
+        {page === 'configuracoes' && <section className="panel settings" data-tour="preferencias">
           <div className="section-head"><h2>Preferências da central</h2></div>
           <label className="setting-row"><span><strong>Alertas de falha</strong><small>Exibir o cartão de alerta na visão geral.</small></span><input type="checkbox" checked={showAlert} onChange={event => {
             setShowAlert(event.target.checked)
-            setDismissed(false)
+            setDismissed(null)
             localStorage.setItem('light-alert', JSON.stringify(event.target.checked))
           }} /></label>
         </section>}
       </main>
 
-      <dialog aria-labelledby="pole-dialog-title" ref={modal} onClose={() => { setSelected(null); setRegistering(false) }}>
-        {selected && <div className="dialog-body">
-          <div className="section-head"><h2 id="pole-dialog-title">{registering ? 'Registrar manutenção' : 'Detalhes do poste'}</h2><button className="icon-button" aria-label="Fechar janela" onClick={() => modal.current.close()}>×</button></div>
+      <dialog aria-labelledby="pole-dialog-title" ref={modal} onClose={() => { setSelectedId(null); setRegistering(false) }}>
+        <div className="dialog-body">
+          <div className="section-head"><h2 id="pole-dialog-title">{registering && selected && !openTickets.has(selected.id) ? 'Registrar manutenção' : 'Detalhes do poste'}</h2><button className="icon-button" aria-label="Fechar janela" onClick={() => modal.current.close()}>×</button></div>
+          {selected ? (
           <div className="dialog-content">
             <h3>Poste {selected.id} · {selected.street}</h3>
+            {selected.bairro && <p>{selected.bairro}</p>}
             <Status pole={selected} />
-            {registering ? <form onSubmit={submitTicket}>
+            {registering && !openTickets.has(selected.id) ? <form onSubmit={submitTicket}>
+              {notice && <p role="status">{notice}</p>}
               <label>Descrição da manutenção<textarea name="description" required maxLength={500} rows={4} onChange={event => event.target.setCustomValidity(event.target.value.trim() ? '' : 'Informe a descrição da manutenção.')} /></label>
-              <button className="button primary" type="submit">Salvar chamado</button>
+              <label>Equipe<select name="team"><option value="">Sem equipe atribuída</option>{equipes.map(team => <option key={team.id} value={team.id}>{team.nome}</option>)}</select></label>
+              <button className="button primary" type="submit" disabled={saving}>Salvar chamado</button>
             </form> : <>
-              <dl><div><dt>Última atualização</dt><dd>{sampleDate} às {selected.time}</dd></div>
-                <div><dt>Sensor de movimento</dt><dd>{selected.status === 'fault' ? 'Sem leitura' : selected.motion ? 'Movimento detectado' : 'Sem movimento'}</dd></div>
-                <div><dt>Intensidade da luminária</dt><dd>{selected.status === 'fault' ? 'Sem leitura' : selected.motion ? '100%' : '50%'}</dd></div></dl>
-              {selected.status === 'fault' && (activeTicket ? <a className="button secondary" href="#relatorios" onClick={() => modal.current.close()}>Acompanhar chamado</a> : <button className="button danger" onClick={() => setRegistering(true)}>Registrar manutenção</button>)}
+              <dl><div><dt>Última atualização</dt><dd>{formatDate(selected.updatedAt)}</dd></div>
+                <div><dt>Sensor de movimento</dt><dd>{selected.motion == null ? 'Sem leitura' : selected.motion ? 'Movimento detectado' : 'Sem movimento'}</dd></div>
+                <div><dt>Intensidade da luminária</dt><dd>{selected.intensity == null ? 'Sem leitura' : selected.intensity + '%'}</dd></div></dl>
+              {openTickets.has(selected.id) ? <a className="button secondary" href="#chamados" onClick={() => modal.current.close()}>Acompanhar chamado</a> : selected.status === 'fault' && <button className="button danger" onClick={() => setRegistering(true)}>Registrar manutenção</button>}
             </>}
           </div>
-        </div>}
+          ) : <p className="empty">Poste indisponível.</p>}
+        </div>
       </dialog>
+      {tourOpen && <DashboardTour page={page} onNavigate={goToPage} onClose={endTour} />}
     </div>
   )
+}
+
+function App() {
+  const session = useSession()
+  const [authError, setAuthError] = useState('')
+  const [signingIn, setSigningIn] = useState(false)
+
+  async function signIn(event) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setSigningIn(true)
+    setAuthError('')
+    const { error } = await supabase.auth.signInWithPassword({
+      email: form.get('email'), password: form.get('password'),
+    })
+    if (error) setAuthError('Não foi possível entrar. Verifique o e-mail e a senha.')
+    setSigningIn(false)
+  }
+
+  if (session?.user.app_metadata.operador === true) {
+    return <Dashboard key={session.user.id} />
+  }
+
+  return <main className="auth-screen">
+    <section className="panel settings">
+      <h1>Central de operações</h1>
+      {!supabase ? <p>Configure a conexão com o Supabase para acessar o painel.</p>
+        : session === undefined ? <p role="status">Carregando sessão…</p>
+          : session ? <><p>Acesso restrito a operadores.</p><button className="button secondary" onClick={() => void supabase.auth.signOut()}>Sair</button></>
+            : <form onSubmit={signIn}>
+              <label>E-mail<input name="email" type="email" autoComplete="username" required /></label>
+              <label>Senha<input name="password" type="password" autoComplete="current-password" required /></label>
+              {authError && <p role="alert">{authError}</p>}
+              <button className="button primary" disabled={signingIn}>Entrar</button>
+            </form>}
+    </section>
+  </main>
 }
 
 export default App

@@ -1,0 +1,4 @@
+project_id = "lightmonitoration"
+
+[functions.telemetria]
+verify_jwt = false
