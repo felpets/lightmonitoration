@@ -15,7 +15,7 @@ export function useSession() {
   return session
 }
 
-const emptyCatalog = { postes: [], equipes: [], chamados: [] }
+const emptyCatalog = { postes: [], bairros: [], equipes: [], chamados: [] }
 
 export function useCatalog() {
   const [catalog, setCatalog] = useState(emptyCatalog)
@@ -28,14 +28,15 @@ export function useCatalog() {
     async function load() {
       const current = ++revision
       try {
-        const [poles, teams, tickets] = await Promise.all([
+        const [poles, neighborhoods, teams, tickets] = await Promise.all([
           supabase.from('postes').select('*, bairros(nome)').order('id'),
+          supabase.from('bairros').select('id,nome').order('nome'),
           supabase.from('equipes').select('id,nome').order('nome'),
           supabase.from('chamados').select('*').order('criado_em', { ascending: false }),
         ])
-        if ([poles, teams, tickets].some(result => result.error)) throw new Error()
+        if ([poles, neighborhoods, teams, tickets].some(result => result.error)) throw new Error()
         if (!active || current !== revision) return
-        setCatalog({ postes: poles.data, equipes: teams.data, chamados: tickets.data })
+        setCatalog({ postes: poles.data, bairros: neighborhoods.data, equipes: teams.data, chamados: tickets.data })
         setCatalogError('')
       } catch {
         if (active && current === revision) setCatalogError('Não foi possível carregar os cadastros e chamados do Supabase.')
@@ -53,10 +54,12 @@ export function useCatalog() {
     void load()
     const refresh = setInterval(load, 15_000)
     window.addEventListener('chamados:alterados', load)
+    window.addEventListener('postes:alterados', load)
     return () => {
       active = false
       clearInterval(refresh)
       window.removeEventListener('chamados:alterados', load)
+      window.removeEventListener('postes:alterados', load)
       void supabase.removeChannel(channel)
     }
   }, [])

@@ -63,8 +63,83 @@ function PoleTable({ items, onSelect }) {
   )
 }
 
+function AddPoleButton({ bairros, loading, onAdded }) {
+  const dialog = useRef(null)
+  const [saving, setSaving] = useState(false)
+  const [errorMessage, setErrorMessage] = useState('')
+
+  async function submit(event) {
+    event.preventDefault()
+    if (saving) return
+    const form = new FormData(event.currentTarget)
+    const rua = form.get('rua').trim()
+    const latitude = form.get('latitude')
+    const longitude = form.get('longitude')
+
+    if (!rua) {
+      setErrorMessage('Informe a rua do poste.')
+      return
+    }
+    if (Boolean(latitude) !== Boolean(longitude)) {
+      setErrorMessage('Preencha a latitude e a longitude juntas ou deixe os dois campos em branco.')
+      return
+    }
+
+    setErrorMessage('')
+    setSaving(true)
+    try {
+      const { error } = await supabase.from('postes').insert({
+        rua,
+        bairro_id: Number(form.get('bairro')),
+        latitude: latitude === '' ? null : Number(latitude),
+        longitude: longitude === '' ? null : Number(longitude),
+      })
+      if (error) throw error
+    } catch {
+      setErrorMessage('Não foi possível cadastrar o poste. Tente novamente.')
+      return
+    } finally {
+      setSaving(false)
+    }
+    dialog.current?.close()
+    onAdded()
+  }
+
+  return <>
+    <button type="button" className="button primary" onClick={() => dialog.current.showModal()}>
+      <Icon name="fa-plus" /> Adicionar poste
+    </button>
+    <dialog ref={dialog} aria-labelledby="add-pole-title" onCancel={event => {
+      if (saving) event.preventDefault()
+    }} onClose={event => {
+      event.currentTarget.querySelector('form').reset()
+      setErrorMessage('')
+    }}>
+      <div className="section-head">
+        <h2 id="add-pole-title">Adicionar poste</h2>
+        <button type="button" className="icon-button" aria-label="Fechar janela" disabled={saving} onClick={() => dialog.current.close()}>×</button>
+      </div>
+      <div className="dialog-content">
+        <form onSubmit={submit}>
+          <label>Rua<input name="rua" required /></label>
+          <label>Bairro<select name="bairro" defaultValue="" required>
+            <option value="" disabled>{loading ? 'Carregando bairros…' : bairros.length ? 'Selecione um bairro' : 'Nenhum bairro disponível'}</option>
+            {bairros.map(bairro => <option key={bairro.id} value={bairro.id}>{bairro.nome}</option>)}
+          </select></label>
+          <label>Latitude (opcional)<input name="latitude" type="number" min="-90" max="90" step="any" /></label>
+          <label>Longitude (opcional)<input name="longitude" type="number" min="-180" max="180" step="any" /></label>
+          {errorMessage && <p role="alert">{errorMessage}</p>}
+          <button className="button primary" type="submit" disabled={saving || !bairros.length}>
+            {saving ? 'Salvando…' : 'Salvar poste'}
+          </button>
+        </form>
+      </div>
+    </dialog>
+  </>
+}
+
 function Dashboard() {
-  const { postes, equipes, chamados, catalogError, loading } = useCatalog()
+  const { postes, bairros, equipes, chamados, catalogError, loading } = useCatalog()
   const { readings, connection } = useTelemetry()
   const byPole = new Map(readings.map(reading => [reading.poste_id, reading]))
   const openTickets = new Set(chamados.filter(ticket => !ticket.concluido_em).map(ticket => ticket.poste_id))
@@ -221,7 +296,15 @@ function Dashboard() {
 
         {page === 'postes' && <div className="page-stack">
           <section className="panel">
-            <div className="section-head"><h2>Lista de postes</h2></div>
+            <div className="section-head">
+              <h2>Lista de postes</h2>
+              <AddPoleButton bairros={bairros} loading={loading} onAdded={() => {
+                window.dispatchEvent(new Event('postes:alterados'))
+                setQuery('')
+                setFilter('all')
+                setNotice('Poste cadastrado.')
+              }} />
+            </div>
             <div className="filters" data-tour="busca">
               <label>Buscar poste<input type="search" placeholder="Número ou rua" value={query} onChange={event => setQuery(event.target.value)} /></label>
               <label>Status<select value={filter} onChange={event => setFilter(event.target.value)}><option value="all">Todos</option><option value="ok">Operacionais</option><option value="fault">Com falha</option><option value="pending">Sem leitura</option></select></label>
