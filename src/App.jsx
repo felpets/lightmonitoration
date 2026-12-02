@@ -4,6 +4,7 @@ import PoleMap from './PoleMap.jsx'
 import ReadingReport from './ReadingReport.jsx'
 import DashboardTour from './DashboardTour.jsx'
 import { supabase, useCatalog, useSession, useTelemetry } from './data.js'
+import { expectedInterval } from './reportMetrics.js'
 import './App.css'
 
 const pages = [
@@ -141,16 +142,18 @@ function AddPoleButton({ bairros, loading, onAdded }) {
 function Dashboard() {
   const { postes, bairros, equipes, chamados, catalogError, loading } = useCatalog()
   const { readings, connection } = useTelemetry()
+  const [now, setNow] = useState(Date.now)
   const byPole = new Map(readings.map(reading => [reading.poste_id, reading]))
   const openTickets = new Set(chamados.filter(ticket => !ticket.concluido_em).map(ticket => ticket.poste_id))
   const poles = postes.map(pole => {
     const reading = byPole.get(pole.id)
+    const hasRecentReading = now - Date.parse(reading?.medido_em) < expectedInterval * 1000
     const hasFault = reading?.falha || openTickets.has(pole.id)
     return {
       id: pole.id, street: pole.rua, bairro: pole.bairros?.nome,
       latitude: pole.latitude, longitude: pole.longitude,
       updatedAt: reading?.medido_em, motion: reading?.movimento, intensity: reading?.intensidade,
-      status: hasFault ? 'fault' : reading ? 'ok' : 'pending',
+      status: hasRecentReading ? (hasFault ? 'fault' : 'ok') : 'pending',
     }
   })
   const [page, setPage] = useState(getPage)
@@ -167,6 +170,16 @@ function Dashboard() {
   const [tourOpen, setTourOpen] = useState(false)
   const modal = useRef(null)
   const tourButton = useRef(null)
+
+  useEffect(() => {
+    const updateClock = () => setNow(Date.now())
+    const timer = setInterval(updateClock, 1000)
+    document.addEventListener('visibilitychange', updateClock)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', updateClock)
+    }
+  }, [])
 
   useEffect(() => {
     function navigate() {
