@@ -153,6 +153,7 @@ function Dashboard() {
       id: pole.id, street: pole.rua, bairro: pole.bairros?.nome,
       latitude: pole.latitude, longitude: pole.longitude,
       updatedAt: reading?.medido_em, motion: reading?.movimento, intensity: reading?.intensidade,
+      hasFault,
       status: hasRecentReading ? (hasFault ? 'fault' : 'ok') : 'pending',
     }
   })
@@ -194,7 +195,7 @@ function Dashboard() {
     if (selectedId !== null && !modal.current.open) modal.current.showModal()
   }, [selectedId])
 
-  const fault = poles.find(pole => pole.status === 'fault' && pole.id !== dismissed)
+  const fault = poles.find(pole => pole.hasFault && pole.id !== dismissed)
   const failures = poles.filter(pole => pole.status === 'fault').length
   const operational = poles.filter(pole => pole.status === 'ok').length
   const pending = poles.length - operational - failures
