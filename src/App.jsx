@@ -199,7 +199,9 @@ function Dashboard() {
   const failures = poles.filter(pole => pole.status === 'fault').length
   const operational = poles.filter(pole => pole.status === 'ok').length
   const pending = poles.length - operational - failures
-  const latest = poles.reduce((last, pole) => pole.updatedAt > last ? pole.updatedAt : last, '')
+  const connectionLabel = !loading && !catalogError && connection === 'Telemetria conectada' && pending === poles.length
+    ? 'Sem postes conectados'
+    : connection
   const search = query.trim().toLocaleLowerCase('pt-BR')
   const searchedNumber = /^(?:poste\s+)?0*(\d+)$/.exec(search)?.[1]
   const visiblePoles = poles.filter(pole =>
@@ -278,7 +280,7 @@ function Dashboard() {
             <button ref={tourButton} type="button" className="button secondary tour-trigger" onClick={startTour}>
               <Icon name="fa-circle-question" /> Tour guiado
             </button>
-            <div className="date"><Icon name="fa-calendar-days" /><div><strong>{formatDate(latest)}</strong><small>{connection}</small></div></div>
+            <div className="date"><Icon name="fa-calendar-days" /><div><strong>{formatDate(now)}</strong><small>{connectionLabel}</small></div></div>
           </div>
         </header>
         {loading && <p role="status">Carregando cadastros e chamados…</p>}
