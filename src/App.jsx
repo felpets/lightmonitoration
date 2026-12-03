@@ -64,6 +64,36 @@ function PoleTable({ items, onSelect }) {
   )
 }
 
+function poleFields(form) {
+  const rua = form.get('rua').trim()
+  const latitude = form.get('latitude')
+  const longitude = form.get('longitude')
+  if (!rua) return { error: 'Informe a rua do poste.' }
+  if (Boolean(latitude) !== Boolean(longitude)) {
+    return { error: 'Preencha a latitude e a longitude juntas ou deixe os dois campos em branco.' }
+  }
+  return {
+    values: {
+      rua,
+      bairro_id: Number(form.get('bairro')),
+      latitude: latitude === '' ? null : Number(latitude),
+      longitude: longitude === '' ? null : Number(longitude),
+    },
+  }
+}
+
+function PoleFields({ bairros, loading, pole }) {
+  return <>
+    <label>Rua<input name="rua" defaultValue={pole?.street ?? ''} required /></label>
+    <label>Bairro<select name="bairro" defaultValue={pole?.bairroId ?? ''} required>
+      <option value="" disabled>{loading ? 'Carregando bairros…' : bairros.length ? 'Selecione um bairro' : 'Nenhum bairro disponível'}</option>
+      {bairros.map(bairro => <option key={bairro.id} value={bairro.id}>{bairro.nome}</option>)}
+    </select></label>
+    <label>Latitude (opcional)<input name="latitude" type="number" min="-90" max="90" step="any" defaultValue={pole?.latitude ?? ''} /></label>
+    <label>Longitude (opcional)<input name="longitude" type="number" min="-180" max="180" step="any" defaultValue={pole?.longitude ?? ''} /></label>
+  </>
+}
+
 function AddPoleButton({ bairros, loading, onAdded }) {
   const dialog = useRef(null)
   const [saving, setSaving] = useState(false)
@@ -72,29 +102,16 @@ function AddPoleButton({ bairros, loading, onAdded }) {
   async function submit(event) {
     event.preventDefault()
     if (saving) return
-    const form = new FormData(event.currentTarget)
-    const rua = form.get('rua').trim()
-    const latitude = form.get('latitude')
-    const longitude = form.get('longitude')
-
-    if (!rua) {
-      setErrorMessage('Informe a rua do poste.')
-      return
-    }
-    if (Boolean(latitude) !== Boolean(longitude)) {
-      setErrorMessage('Preencha a latitude e a longitude juntas ou deixe os dois campos em branco.')
+    const fields = poleFields(new FormData(event.currentTarget))
+    if (fields.error) {
+      setErrorMessage(fields.error)
       return
     }
 
     setErrorMessage('')
     setSaving(true)
     try {
-      const { error } = await supabase.from('postes').insert({
-        rua,
-        bairro_id: Number(form.get('bairro')),
-        latitude: latitude === '' ? null : Number(latitude),
-        longitude: longitude === '' ? null : Number(longitude),
-      })
+      const { error } = await supabase.from('postes').insert(fields.values)
       if (error) throw error
     } catch {
       setErrorMessage('Não foi possível cadastrar o poste. Tente novamente.')
@@ -122,13 +139,7 @@ function AddPoleButton({ bairros, loading, onAdded }) {
       </div>
       <div className="dialog-content">
         <form onSubmit={submit}>
-          <label>Rua<input name="rua" required /></label>
-          <label>Bairro<select name="bairro" defaultValue="" required>
-            <option value="" disabled>{loading ? 'Carregando bairros…' : bairros.length ? 'Selecione um bairro' : 'Nenhum bairro disponível'}</option>
-            {bairros.map(bairro => <option key={bairro.id} value={bairro.id}>{bairro.nome}</option>)}
-          </select></label>
-          <label>Latitude (opcional)<input name="latitude" type="number" min="-90" max="90" step="any" /></label>
-          <label>Longitude (opcional)<input name="longitude" type="number" min="-180" max="180" step="any" /></label>
+          <PoleFields bairros={bairros} loading={loading} />
           {errorMessage && <p role="alert">{errorMessage}</p>}
           <button className="button primary" type="submit" disabled={saving || !bairros.length}>
             {saving ? 'Salvando…' : 'Salvar poste'}
@@ -150,7 +161,7 @@ function Dashboard() {
     const hasRecentReading = now - Date.parse(reading?.medido_em) < expectedInterval * 1000
     const hasFault = reading?.falha || openTickets.has(pole.id)
     return {
-      id: pole.id, street: pole.rua, bairro: pole.bairros?.nome,
+      id: pole.id, street: pole.rua, bairro: pole.bairros?.nome, bairroId: pole.bairro_id,
       latitude: pole.latitude, longitude: pole.longitude,
       updatedAt: reading?.medido_em, motion: reading?.movimento, intensity: reading?.intensidade,
       hasFault,
@@ -161,7 +172,8 @@ function Dashboard() {
   const [collapsed, setCollapsed] = useState(false)
   const [selectedId, setSelectedId] = useState(null)
   const selected = poles.find(pole => pole.id === selectedId)
-  const [registering, setRegistering] = useState(false)
+  const [poleAction, setPoleAction] = useState('details')
+  const [poleError, setPoleError] = useState('')
   const [dismissed, setDismissed] = useState(null)
   const [showAlert, setShowAlert] = useState(() => readLocal('light-alert', true))
   const [saving, setSaving] = useState(false)
@@ -230,7 +242,37 @@ function Dashboard() {
   function openPole(pole, register = false) {
     setNotice('')
     setSelectedId(pole.id)
-    setRegistering(register)
+    setPoleAction(register ? 'maintenance' : 'details')
+    setPoleError('')
+  }
+
+  async function submitPoleChange(event) {
+    event.preventDefault()
+    if (saving || !selected) return
+    const deleting = poleAction === 'delete'
+    const fields = deleting
+      ? { values: { excluido_em: new Date().toISOString() } }
+      : poleFields(new FormData(event.currentTarget))
+    if (fields.error) {
+      setPoleError(fields.error)
+      return
+    }
+
+    setSaving(true)
+    setPoleError('')
+    try {
+      const { error } = await supabase.from('postes').update(fields.values)
+        .eq('id', selected.id).is('excluido_em', null).select('id').single()
+      if (error) throw error
+      modal.current?.close()
+      window.dispatchEvent(new Event('postes:alterados'))
+      setNotice(deleting ? 'Poste excluído.' : 'Poste atualizado.')
+    } catch {
+      setPoleError(deleting ? 'Não foi possível excluir o poste. Tente novamente.'
+        : 'Não foi possível atualizar o poste. Tente novamente.')
+    } finally {
+      setSaving(false)
+    }
   }
 
   async function closeTicket(id) {
@@ -361,15 +403,34 @@ function Dashboard() {
         </section>}
       </main>
 
-      <dialog aria-labelledby="pole-dialog-title" ref={modal} onClose={() => { setSelectedId(null); setRegistering(false) }}>
+      <dialog aria-labelledby="pole-dialog-title" ref={modal} onCancel={event => {
+        if (saving) event.preventDefault()
+      }} onClose={() => { setSelectedId(null); setPoleAction('details'); setPoleError('') }}>
         <div className="dialog-body">
-          <div className="section-head"><h2 id="pole-dialog-title">{registering && selected && !openTickets.has(selected.id) ? 'Registrar manutenção' : 'Detalhes do poste'}</h2><button className="icon-button" aria-label="Fechar janela" onClick={() => modal.current.close()}>×</button></div>
+          <div className="section-head"><h2 id="pole-dialog-title">{poleAction === 'maintenance' && selected && !openTickets.has(selected.id)
+            ? 'Registrar manutenção' : ({
+              edit: 'Editar poste', delete: 'Excluir poste',
+            }[poleAction] ?? 'Detalhes do poste')}</h2><button className="icon-button" aria-label="Fechar janela" disabled={saving} onClick={() => modal.current.close()}>×</button></div>
           {selected ? (
           <div className="dialog-content">
             <h3>Poste {selected.id} · {selected.street}</h3>
             {selected.bairro && <p>{selected.bairro}</p>}
             <Status pole={selected} />
-            {registering && !openTickets.has(selected.id) ? <form onSubmit={submitTicket}>
+            {poleAction === 'edit' || poleAction === 'delete' ? <form key={poleAction} onSubmit={submitPoleChange}>
+              {poleAction === 'edit'
+                ? <PoleFields bairros={bairros} loading={loading} pole={selected} />
+                : <p>O poste será removido do monitoramento. As leituras e os chamados existentes serão preservados.</p>}
+              {poleError && <p role="alert">{poleError}</p>}
+              <div className="pole-actions">
+                <button className={'button ' + (poleAction === 'delete' ? 'danger' : 'primary')} type="submit" disabled={saving}>
+                  {poleAction === 'delete' ? 'Confirmar exclusão' : 'Salvar alterações'}
+                </button>
+                <button className="button secondary" type="button" disabled={saving} onClick={() => {
+                  setPoleAction('details')
+                  setPoleError('')
+                }}>Cancelar</button>
+              </div>
+            </form> : poleAction === 'maintenance' && !openTickets.has(selected.id) ? <form onSubmit={submitTicket}>
               {notice && <p role="status">{notice}</p>}
               <label>Descrição da manutenção<textarea name="description" required maxLength={500} rows={4} onChange={event => event.target.setCustomValidity(event.target.value.trim() ? '' : 'Informe a descrição da manutenção.')} /></label>
               <label>Equipe<select name="team"><option value="">Sem equipe atribuída</option>{equipes.map(team => <option key={team.id} value={team.id}>{team.nome}</option>)}</select></label>
@@ -378,7 +439,11 @@ function Dashboard() {
               <dl><div><dt>Última atualização</dt><dd>{formatDate(selected.updatedAt)}</dd></div>
                 <div><dt>Sensor de movimento</dt><dd>{selected.motion == null ? 'Sem leitura' : selected.motion ? 'Movimento detectado' : 'Sem movimento'}</dd></div>
                 <div><dt>Intensidade da luminária</dt><dd>{selected.intensity == null ? 'Sem leitura' : selected.intensity + '%'}</dd></div></dl>
-              {openTickets.has(selected.id) ? <a className="button secondary" href="#chamados" onClick={() => modal.current.close()}>Acompanhar chamado</a> : selected.status === 'fault' && <button className="button danger" onClick={() => setRegistering(true)}>Registrar manutenção</button>}
+              <div className="pole-actions">
+                <button type="button" className="button secondary" onClick={() => setPoleAction('edit')}>Editar poste</button>
+                <button type="button" className="button danger" onClick={() => setPoleAction('delete')}>Excluir poste</button>
+                {openTickets.has(selected.id) ? <a className="button secondary" href="#chamados" onClick={() => modal.current.close()}>Acompanhar chamado</a> : selected.status === 'fault' && <button type="button" className="button danger" onClick={() => setPoleAction('maintenance')}>Registrar manutenção</button>}
+              </div>
             </>}
           </div>
           ) : <p className="empty">Poste indisponível.</p>}

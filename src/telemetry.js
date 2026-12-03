@@ -6,6 +6,7 @@ export async function loadLatestTelemetry(client, signal) {
   for (let offset = 0; ; offset += pageSize) {
     const query = client.from('postes')
       .select('id,telemetria!telemetria_poste_id_fkey(registrado_em,movimento_pir,intensidade,falha)')
+      .is('excluido_em', null)
       .order('id')
       .order('registrado_em', { referencedTable: 'telemetria', ascending: false })
       .order('evento_id', { referencedTable: 'telemetria', ascending: false })

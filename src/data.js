@@ -29,7 +29,7 @@ export function useCatalog() {
       const current = ++revision
       try {
         const [poles, neighborhoods, teams, tickets] = await Promise.all([
-          supabase.from('postes').select('*, bairros(nome)').order('id'),
+          supabase.from('postes').select('*, bairros(nome)').is('excluido_em', null).order('id'),
           supabase.from('bairros').select('id,nome').order('nome'),
           supabase.from('equipes').select('id,nome').order('nome'),
           supabase.from('chamados').select('*').order('criado_em', { ascending: false }),
